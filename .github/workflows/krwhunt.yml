@@ -1,0 +1,90 @@
+mkdir -p ~/krw-hunt && cd ~/krw-hunt && mkdir -p scripts kernelcache panic ios fuzzer .github/workflows && cat > scripts/find_candidates.py << 'EOF'
+#!/usr/bin/env python3
+import subprocess, sys, re
+
+KC = sys.argv[1] if len(sys.argv) > 1 else "kernelcache/kernelcache.release.iPhone17,2"
+
+print("[*] Symbolicating and scanning for IOKit UserClient surfaces...")
+out = subprocess.check_output(["ipsw", "kernel", "symbolicate", KC], stderr=subprocess.DEVNULL).decode(errors="ignore")
+for line in out.splitlines():
+    if "UserClient" in line or "IOSurfaceRoot" in line or "IOHIDEventSystem" in line or "AGX" in line:
+        print(line)
+
+print("[*] Extracting IOKit external method dispatch candidates...")
+info = subprocess.check_output(["ipsw", "macho", "info", KC, "--fileset-entry", "com.apple.kernel"], stderr=subprocess.DEVNULL).decode(errors="ignore")
+for line in info.splitlines():
+    if "__TEXT_EXEC" in line or "__DATA_CONST" in line:
+        print(line)
+
+print("[*] Strings for reachable services...")
+s = subprocess.check_output(["strings", KC]).decode(errors="ignore")
+for kw in ["IOSurfaceRootUserClient", "IOHIDEventSystemClient", "AppleKeyStore", "AGXAccelerator", "AppleSmartIO", "isCdhashInTrustCache", "loadTrustCache"]:
+    for line in s.splitlines():
+        if kw in line:
+            print(f"  [{kw}] {line[:120]}")
+EOF
+cat > scripts/panic_analyze.py << 'EOF'
+#!/usr/bin/env python3
+import sys, re, subprocess
+
+if len(sys.argv) < 2:
+    print("Usage: panic_analyze.py <panic-full-*.ips>")
+    sys.exit(1)
+
+path = sys.argv[1]
+data = open(path, errors="ignore").read()
+pc = re.search(r'"pc"\s*:\s*\{[^}]*"value"\s*:\s*(\d+)', data)
+lr = re.search(r'"lr"\s*:\s*\{[^}]*"value"\s*:\s*(\d+)', data)
+far = re.search(r'"far"\s*:\s*\{\s*"value"\s*:\s*(\d+)', data)
+print("[*] Panic file:", path)
+if pc: print(f"[*] faulting PC: 0x{int(pc.group(1)):x}")
+if lr: print(f"[*] LR:         0x{int(lr.group(1)):x}")
+if far: print(f"[*] FAR:        0x{int(far.group(1)):x}")
+if pc:
+    print("\n[*] Disassemble around PC (run on Linux with ipsw):")
+    print(f"ipsw macho disass <kernelcache> --fileset-entry com.apple.kernel --vaddr 0x{int(pc.group(1)):x} --count 60")
+EOF
+cat > scripts/audit_workflow.sh << 'EOF'
+#!/bin/bash
+set -e
+KC="${1:-kernelcache/kernelcache.release.iPhone17,2}"
+echo "[*] Running static KRW surface audit on $KC"
+python3 scripts/find_candidates.py "$KC" | tee reports/candidates.txt
+EOF
+mkdir -p reports && cat > .github/workflows/hunt.yml << 'EOF'
+name: KRW Hunt Audit
+on: [push, workflow_dispatch]
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ipsw
+        run: |
+          curl -sL https://github.com/blacktop/ipsw/releases/latest/download/ipsw_$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -o '"tag_name": "[^"]*' | cut -d'"' -f4 | tr -d 'v')_linux_x86_64.tar.gz -o ipsw.tar.gz
+          tar xzf ipsw.tar.gz
+          sudo mv ipsw /usr/local/bin/
+      - name: Run static audit
+        run: bash scripts/audit_workflow.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: krw-audit-report
+          path: reports/
+EOF
+cat > README.md << 'EOF'
+# KRW Hunt — iOS 27.2.1
+
+Static IOKit/AMFI surface audit + fuzzer scaffold + panic analyzer for iOS 27.2.1 kernelcache.
+
+## Run
+- Push to GitHub. Actions runs `scripts/audit_workflow.sh` and uploads `reports/candidates.txt`.
+- Put your `kernelcache.release.iPhone17,2` in `kernelcache/`.
+- Panic analysis: `python3 scripts/panic_analyze.py <panic-full-*.ips>`.
+
+## Fuzzer
+`FlurineFuzzer.ipa` lives in the companion repo; this toolkit scans the kernelcache for reachable UserClients and parses crash logs.
+
+## Honest scope
+This is a hunt toolkit, not a working exploit. No public kread/kwrite exists for 27.2.1 on A14–A18. Terminus (Revealer Project) is unreleased. Use this to find a bug candidate, not to get kw on command.
+EOF
+cd ~/krw-hunt && git init && git add . && git commit -m "KRW hunt toolkit" && echo "Repo ready at ~/krw-hunt"
