@@ -29,4 +29,4 @@ jobs:
         with:
           name: krw-audit-report
           path: report.txt
-cd ~/krw-hunt && git init && git add . && git commit -m "KRW hunt toolkit" && echo "Repo ready at ~/krw-hunt"
+
