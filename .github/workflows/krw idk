@@ -1,0 +1,31 @@
+name: KRW Hunt Audit
+on: [push, workflow_dispatch]
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ipsw
+        run: |
+          V=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -o '"tag_name": "[^"]*' | cut -d'"' -f4 | tr -d 'v')
+          curl -sL "https://github.com/blacktop/ipsw/releases/latest/download/ipsw_${V}_linux_x86_64.tar.gz" -o ipsw.tar.gz
+          tar xzf ipsw.tar.gz
+          sudo mv ipsw /usr/local/bin/
+          ipsw version
+      - name: Download IPSW + extract kernel
+        run: |
+          ipsw download ipsw --device iPhone17,2 --version 27.2.1 --output ./ipsw/
+          ipsw extract --kernel ./ipsw/*.ipsw -o ./kernelcache/
+          ls -lh ./kernelcache/*/
+      - name: Static audit
+        run: |
+          KC=$(find ./kernelcache -name 'kernelcache.release.*' | head -1)
+          echo "[*] Auditing $KC" | tee report.txt
+          echo "--- IOKit UserClient / AMFI surfaces ---" | tee -a report.txt
+          strings "$KC" | grep -E "UserClient|IOSurfaceRoot|IOHIDEventSystem|AGXAccelerator|AppleSmartIO|isCdhashInTrustCache|loadTrustCache" | head -200 | tee -a report.txt
+          echo "--- Dispatch / segment map ---" | tee -a report.txt
+          ipsw macho info "$KC" --fileset-entry com.apple.kernel | grep -E "__TEXT_EXEC|__DATA_CONST" | tee -a report.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: krw-audit-report
+          path: report.txt
