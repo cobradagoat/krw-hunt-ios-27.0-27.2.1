@@ -1,0 +1,8 @@
+      - name: Victim/Aggressor symbols
+        run: |
+          KC=$(find ./kernelcache -name 'kernelcache.release.*' | head -1)
+          ipsw kernel symbolicate "$KC" | grep -iE "VictimUserClient|AggressorUserClient" | tee victim_symbols.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victim-symbols
+          path: victim_symbols.txt
